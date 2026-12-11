@@ -1,1 +1,1 @@
-# BayesSFA
+The samplers (R and C++) were implemented by Simranjeet Bilkhu as part of his MSc thesis (original repository: github.com/simb2/BayesSFA). The Quarto documents reproducing the simulations and the microbiome application were prepared by Pratheepa Jeganathan.
