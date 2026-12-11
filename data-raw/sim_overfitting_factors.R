@@ -7,7 +7,7 @@ library(tidyr)
 library(ggplot2)
 library(furrr)
 library(future)
-source(here::here("tests", "sim_helpers.R"))
+source(here::here("data-raw", "sim_helpers.R"))
 set.seed(8)
 
 # Leave a couple of cores free; each worker holds its own copy of the fitted

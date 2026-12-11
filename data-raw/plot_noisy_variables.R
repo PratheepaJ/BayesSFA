@@ -1,7 +1,7 @@
 library(dplyr)
 library(tidyr)
 library(ggplot2)
-source(here::here("tests", "sim_helpers.R"))
+source(here::here("data-raw", "sim_helpers.R"))
 
 # Pivot results_noisy_variables to long format with model and metric columns.
 # Each (N, V, noisy, model) combination now has N_REP rows (one per replicate).

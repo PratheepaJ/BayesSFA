@@ -22,7 +22,7 @@ library(data.table)
 library(purrr)
 library(tidyr)
 library(dplyr)
-source(here::here("tests", "sim_helpers.R"))
+source(here::here("data-raw", "sim_helpers.R"))
 set.seed(1)
 
 # ---- Load & prepare data -----------------------------------------------------

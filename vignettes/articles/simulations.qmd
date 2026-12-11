@@ -1,0 +1,212 @@
+---
+title: "Simulation studies"
+knitr:
+  opts_chunk:
+    collapse: true
+    comment: '#>'
+---
+
+This article reproduces the simulation results in Section 4 of the paper:
+Table 2 (Simulation 1), Table 3 (Simulation 2), Tables 5 and 6
+(Simulation 3), and the replicate-averaged loading-indicator heatmaps in Figure 1 and Figures A.1 to A.3.
+
+Each simulation setting has 50 replicates and takes many hours to run, so the
+simulations were run once with the scripts in `data-raw/`, and this article
+loads the saved results from `inst/extdata/`.
+
+| Simulation | Script | Saved results |
+|---|---|---|
+| 1: number of factors | `data-raw/sim_overfitting_factors.R` | `sim_overfitting_factors_results.rds` |
+| 2: general loading structure | `data-raw/general_lambda_simstudy.R` | `results_general_lambda_noise_error.rds` |
+| 3: noisy variables | `data-raw/sim_noisy_variables.R` | `results_noisy_variables_noise_error.rds`, `results_noisy_variables_delta_heatmaps.rds` |
+
+
+```{r}
+#| label: setup
+#| message: false
+library(ggplot2)
+
+extdata <- function(file) {
+  p <- here::here("inst", "extdata", file)
+  if (file.exists(p)) p else system.file("extdata", file, package = "BayesSFA")
+}
+
+# Average GoF, CRPS and noise error over replicates, one row per setting and model.
+summarise_metrics <- function(d, by, models) {
+  out <- do.call(rbind, lapply(names(models), function(p) {
+    a <- aggregate(d[paste0(p, c("_mse", "_crps", "_noise_error"))], d[by], mean)
+    names(a)[-seq_along(by)] <- c("GoF", "CRPS", "Noise Error")
+    cbind(a[by], Model = models[[p]], a[-seq_along(by)])
+  }))
+  out$Model <- factor(out$Model, levels = unname(models))
+  out[do.call(order, out[c(by, "Model")]), ]
+}
+```
+
+## Simulation 1: recovering the number of factors (Table 2)
+
+Data are generated with $r_0 = 10$ factors, $N = 60$ and $v = 180$, under a
+UGLT or a PLT loading structure, and the sparse PLT and sparse UGLT models are
+fitted with $q = 13$ factors (10,000 iterations, 5,000 burn-in, thinning by 5).
+The table counts the replicates, out of 50, for each posterior mode of the
+number of active factors $r$.
+
+```{r}
+#| label: tbl-sim1
+#| tbl-cap: "Simulation 1: number of replicates (out of 50) with each posterior mode of $r$. The true number of factors is 10."
+r1 <- readRDS(extdata("sim_overfitting_factors_results.rds"))
+r1$truth     <- factor(r1$truth, levels = c("UGLT data", "PLT data"),
+                       labels = c("UGLT", "PLT"))
+r1$fit_model <- factor(r1$fit_model, levels = c("Sparse PLT", "UGLT"),
+                       labels = c("Sparse PLT", "Sparse UGLT"))
+
+tab1 <- as.data.frame(with(r1, table(truth, fit_model, r = factor(modal_r, levels = 10:13))))
+tab1 <- reshape(tab1, idvar = c("truth", "fit_model"), timevar = "r", direction = "wide")
+names(tab1) <- c("Data structure", "Model", paste0("r = ", 10:13))
+tab1 <- tab1[order(tab1$`Data structure`, tab1$Model), ]
+knitr::kable(tab1, row.names = FALSE)
+```
+
+## Simulation 2: general loading structure (Table 3)
+
+Each entry of the true loading matrix is drawn from $\mathcal{N}(0, 1)$, with
+$N = 150$, $q = 10$ and $v \in \{100, 150, 200\}$. Both sparse models are
+fitted with $q = 10$ (10,000 iterations, 5,000 burn-in, thinning by 5).
+
+```{r}
+#| label: tbl-sim2
+#| tbl-cap: "Simulation 2: performance metrics averaged over 50 replicates."
+r2 <- readRDS(extdata("results_general_lambda_noise_error.rds"))
+knitr::kable(
+  summarise_metrics(r2, "V", c(uglt = "Sparse UGLT", splt = "Sparse PLT")),
+  digits = 3, row.names = FALSE
+)
+```
+The true noise ratio, averaged over replicates, is about 0.91 in every setting:
+
+```{r}
+#| label: sim2-true-ratio
+round(tapply(r2$true_ratio, r2$V, mean), 3)
+```
+
+## Simulation 3: noisy variables (Tables 5 and 6)
+
+There are eight settings, with $N \in \{100, 150\}$, $v \in \{220, 320\}$ and
+either no noisy variables or 40% noisy variables (the last 40% of the rows of
+$\Lambda$ set to zero), with $q = 8$. All three models are fitted with $q = 8$
+(7,000 iterations, 2,000 burn-in, thinning by 2).
+
+```{r}
+#| label: sim3-load
+r3 <- readRDS(extdata("results_noisy_variables_noise_error.rds"))
+models3 <- c(plt = "Non-sparse PLT", splt = "Sparse PLT", uglt = "Sparse UGLT")
+```
+
+```{r}
+#| label: tbl-sim3-nonnoisy
+#| tbl-cap: "Simulation 3: performance metrics averaged over 50 replicates, without noisy variables."
+knitr::kable(summarise_metrics(subset(r3, !noisy), c("V", "N"), models3),
+             digits = 3, row.names = FALSE)
+```
+
+```{r}
+#| label: tbl-sim3-noisy
+#| tbl-cap: "Simulation 3: performance metrics averaged over 50 replicates, with 40% noisy variables."
+knitr::kable(summarise_metrics(subset(r3, noisy), c("V", "N"), models3),
+             digits = 3, row.names = FALSE)
+
+```
+
+### Recovery of the sparsity structure (Figure 1, Figures A.1 to A.3)
+
+For each replicate, $\hat\delta$ is the posterior mode of the loading
+indicators. The 50 replicate-specific binary matrices are averaged
+element-wise, so each cell is the proportion of datasets in which the loading
+is estimated to be nonzero. The dashed line marks the boundary between
+relevant and noisy variables.
+
+```{r}
+#| label: delta-helpers
+dh <- readRDS(extdata("results_noisy_variables_delta_heatmaps.rds"))
+
+plot_delta <- function(key) {
+  M <- dh[[key]]
+  v <- nrow(M)
+  boundary <- floor(0.6 * v)
+  df <- data.frame(
+    k = rep(seq_len(v), ncol(M)),
+    j = factor(rep(seq_len(ncol(M)), each = v)),
+    value = as.vector(M)
+  )
+  p <- ggplot(df, aes(j, k, fill = value)) +
+    geom_tile() +
+    scale_y_reverse(breaks = sort(unique(c(1, seq(50, v, by = 50), boundary, v))),
+                    expand = c(0, 0)) +
+    scale_fill_gradient(low = "white", high = "#0072B2", limits = c(0, 1),
+                        name = "Proportion") +
+    labs(x = "Factor (j)", y = "Variable (k)") +
+    theme_minimal(base_size = 11) +
+    theme(panel.grid = element_blank())
+  if (grepl("_Noisy_", key, fixed = TRUE))
+    p <- p + geom_hline(yintercept = boundary + 0.5, linetype = "dashed", linewidth = 0.4)
+  p
+}
+
+plot_setting <- function(N, V) {
+  keys <- paste0("N", N, "_V", V, "_",
+                 c("NonNoisy_SparsePLT", "NonNoisy_UGLT", "Noisy_SparsePLT", "Noisy_UGLT"))
+  for (key in keys) print(plot_delta(key))
+}
+
+subcaps <- c("Sparse PLT, no noisy variables", "Sparse UGLT, no noisy variables",
+             "Sparse PLT, 40% noisy variables", "Sparse UGLT, 40% noisy variables")
+
+```
+
+
+```{r}
+#| label: fig-delta-N100-V220
+#| fig-cap: "Replicate-averaged loading indicators for $N = 100$, $v = 220$ (Figure 1 in the paper)."
+#| fig-subcap: !expr subcaps
+#| layout-ncol: 2
+#| fig-width: 4
+#| fig-height: 5
+plot_setting(100, 220)
+```
+
+```{r}
+#| label: fig-delta-N100-V320
+#| fig-cap: "Replicate-averaged loading indicators for $N = 100$, $v = 320$ (Figure A.1)."
+#| fig-subcap: !expr subcaps
+#| layout-ncol: 2
+#| fig-width: 4
+#| fig-height: 5
+plot_setting(100, 320)
+```
+
+```{r}
+#| label: fig-delta-N150-V220
+#| fig-cap: "Replicate-averaged loading indicators for $N = 150$, $v = 220$ (Figure A.2)."
+#| fig-subcap: !expr subcaps
+#| layout-ncol: 2
+#| fig-width: 4
+#| fig-height: 5
+plot_setting(150, 220)
+```
+
+```{r}
+#| label: fig-delta-N150-V320
+#| fig-cap: "Replicate-averaged loading indicators for $N = 150$, $v = 320$ (Figure A.3)."
+#| fig-subcap: !expr subcaps
+#| layout-ncol: 2
+#| fig-width: 4
+#| fig-height: 5
+plot_setting(150, 320)
+```
+
+## Session information
+
+```{r}
+#| label: session
+sessionInfo()
+```
