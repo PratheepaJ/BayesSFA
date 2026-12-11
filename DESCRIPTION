@@ -1,0 +1,33 @@
+Package: BayesSFA
+Title: Structural Constraints and Sparsity-Inducing Priors in Bayesian Factor Models with Irrelevant Variables
+Version: 0.0.0.9000
+Authors@R: c(
+    person("Simranjeet", "Bilkhu", , "1simranbilkhu@gmail.com", role = "aut"),
+    person("Pratheepa", "Jeganathan", , "jeganp1@mcmaster.ca", role = c("ctb", "cre"),
+           comment = c(ORCID = "0000-0002-6467-0180"))
+    )
+Description: Fits Bayesian factor models under positive lower triangular (PLT)
+    and unordered generalized lower triangular (UGLT) structural constraints,
+    with or without spike-and-slab sparsity-inducing priors, using a common
+    parameter expansion step based on the generalized inverse Gaussian distribution.
+License: MIT + file LICENSE
+Depends: R (>= 4.1.0)
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Suggests:
+    loo,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+LinkingTo: 
+    Rcpp,
+    RcppArmadillo
+Imports: 
+    cli,
+    dplyr,
+    GIGrvg,
+    MASS,
+    purrr,
+    Rcpp,
+    sparvaride,
+    tibble
+Config/roxygen2/version: 8.0.0
