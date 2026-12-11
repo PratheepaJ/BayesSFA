@@ -1,0 +1,353 @@
+---
+title: "Microbiome application"
+params:
+  run_fits: false
+knitr:
+  opts_chunk:
+    collapse: true
+    comment: '#>'
+---
+
+This article reproduces the microbiome application in Section 5 of the
+paper: the PSIS-LOO model comparison (Figure 2), the estimated loading
+matrices (Figure 3, Section 5.2) and the effect of parameter expansion on
+sampling efficiency (Figure 4, Table 7).
+
+
+Fitting the three models takes a while, so by default the article loads saved
+results from `inst/extdata/`. To refit from scratch, render with
+`run_fits: true`:
+
+```r
+quarto::quarto_render("vignettes/articles/real_data.qmd",
+                      execute_params = list(run_fits = TRUE))
+```
+
+
+```{r}
+#| label: setup
+#| message: false
+# Rcpp and RcppArmadillo must be attached before BayesSFA.
+library(Rcpp)
+library(RcppArmadillo)
+library(BayesSFA)
+library(ggplot2)
+set.seed(1)
+
+# Saved results live in inst/extdata/ (source tree).
+extdata <- function(file) {
+  p <- here::here("inst", "extdata", file)
+  if (file.exists(p)) p else system.file("extdata", file, package = "BayesSFA")
+}
+```
+
+## Data
+
+We use the bacterial component of the microbiome data provided in the MOFA2
+tutorial: 180 bacterial features measured in 59 samples. The data have already
+been processed, filtered, normalized and transformed with the centred log-ratio
+transformation. We centre each feature, since the model has no intercept.
+
+```{r}
+#| label: data
+#| eval: !expr params$run_fits
+# A copy of the bacterial data is saved in inst/extdata/; otherwise download it.
+data_file <- extdata("microbiome_bacteria_data.rds")
+if (nzchar(data_file) && file.exists(data_file)) {
+  dt_bact <- readRDS(data_file)
+} else {
+  dt <- data.table::fread("ftp://ftp.ebi.ac.uk/pub/databases/mofa/microbiome/data.txt.gz")
+  dt_bact <- dt[dt$view == "Bacteria", ] |>
+    tidyr::pivot_wider(names_from = sample, values_from = "value") |>
+    dplyr::select(-view)
+}
+
+y_mat  <- as.matrix(dplyr::select(dt_bact, -feature))
+y_full <- y_mat - rowMeans(y_mat)
+dim(y_full)  # V features x N samples
+```
+
+## Model fitting
+
+All three models use an upper bound of $q = 10$ factors, 14,000 MCMC
+iterations, 2,000 burn-in iterations and thinning by 7.
+
+- Sparse PLT and sparse UGLT: $a_\sigma = b_\sigma = 1$,
+  $a_\theta = b_\theta = 1.5$, $a_\tau = b_\tau = 2$.
+- Non-sparse PLT: $a_\sigma = \nu/2 = 1.5$, $b_\sigma = \nu s^2/2 = 0.75$,
+  $c_0 = 1$, with starting values from a singular value decomposition.
+
+
+```{r}
+#| label: fit
+#| eval: !expr params$run_fits
+Q_FIT <- 10
+V <- nrow(y_full)
+
+sparse_args <- list(
+  n_runs = 14000, alpha = rep(1, V), beta = rep(1, V),
+  theta.shape = 1.5, theta.rate = 1.5, hyperparams = list(aH = 2, bH = 2),
+  thin = 7, burn = 2000, fixed = FALSE
+)
+
+fit_uglt <- do.call(fitBSFA, c(list(y = y_full, constraint = "UGLT", q = Q_FIT), sparse_args))
+fit_splt <- do.call(fitBSFA, c(list(y = y_full, constraint = "PLT",  q = Q_FIT), sparse_args))
+
+sv       <- svd(y_full)
+Lambda_0 <- sv$u[, seq_len(Q_FIT)]
+W_0      <- t(sv$v[, seq_len(Q_FIT)]) * sv$d[seq_len(Q_FIT)]
+sigma2_0 <- pmax(diag(cov(t(y_full - Lambda_0 %*% W_0))), 1e-6)
+
+fit_plt <- fitBayesPLT(
+  Lambda_0 = Lambda_0, sigma2_0 = sigma2_0, n_runs = 14000, data = y_full,
+  q = Q_FIT, nu = 3, s2 = 0.5, c_0 = 1, thin = 7, burn = 2000
+)
+```
+
+## Model comparison (Figure 2)
+
+The likelihood factorizes over (feature, sample) entries, so PSIS-LOO is
+computed entry-wise from a single full-data fit of each model.
+
+```{r}
+#| label: loo-helpers
+pointwise_loglik_sparse <- function(fit, y) {
+  N <- ncol(y); draws <- fit$draws
+  log_lik <- matrix(NA_real_, nrow = nrow(draws), ncol = length(y))
+  for (i in seq_len(nrow(draws))) {
+    pred <- draws$Lambda_test[[i]] %*% draws$W[[i]]
+    sd_i <- rep(sqrt(draws$sigma_test[[i]]), times = N)
+    log_lik[i, ] <- dnorm(as.vector(y), as.vector(pred), sd_i, log = TRUE)
+  }
+  log_lik
+}
+
+pointwise_loglik_plt <- function(fit, y) {
+  N <- ncol(y); n_draws <- dim(fit$Lambda)[1]
+  log_lik <- matrix(NA_real_, nrow = n_draws, ncol = length(y))
+  for (i in seq_len(n_draws)) {
+    pred <- fit$Lambda[i, , ] %*% fit$Factors[i, , ]
+    sd_i <- rep(sqrt(fit$Variances[i, ]), times = N)
+    log_lik[i, ] <- dnorm(as.vector(y), as.vector(pred), sd_i, log = TRUE)
+  }
+  log_lik
+}
+```
+
+
+```{r}
+#| label: loo-fit
+#| eval: !expr params$run_fits
+loo_by_model <- list(
+  "Non-sparse PLT" = loo::loo(pointwise_loglik_plt(fit_plt, y_full)),
+  "Sparse PLT"     = loo::loo(pointwise_loglik_sparse(fit_splt, y_full)),
+  "UGLT"           = loo::loo(pointwise_loglik_sparse(fit_uglt, y_full))
+)
+dir.create(here::here("inst", "extdata"), showWarnings = FALSE, recursive = TRUE)
+saveRDS(loo_by_model, here::here("inst", "extdata", "results_real_data_psis_loo.rds"))
+```
+
+```{r}
+#| label: loo-results
+loo_by_model <- readRDS(extdata("results_real_data_psis_loo.rds"))
+loo::loo_compare(loo_by_model)
+```
+
+```{r}
+#| label: fig-elpd
+#| fig-cap: "PSIS-LOO ELPD estimates (points) with ±1 standard error (bars). Larger values indicate better predictive performance."
+#| fig-width: 6
+#| fig-height: 4
+elpd_df <- do.call(rbind, lapply(names(loo_by_model), function(m) {
+  est <- loo_by_model[[m]]$estimates["elpd_loo", ]
+  data.frame(model = m, elpd = est[["Estimate"]], se = est[["SE"]])
+}))
+elpd_df$model <- factor(elpd_df$model, levels = names(loo_by_model))
+
+ggplot(elpd_df, aes(model, elpd)) +
+  geom_pointrange(aes(ymin = elpd - se, ymax = elpd + se)) +
+  labs(x = NULL, y = "ELPD (PSIS-LOO)") +
+  theme_bw()
+```
+
+## Estimated loading structure (Figure 3)
+
+For the sparse models, the loading matrix is estimated from the posterior mode
+$\hat\delta$ at the modal number of active factors. For the non-sparse PLT
+model, it is the posterior mean.
+
+```{r}
+#| label: lambda-fit
+#| eval: !expr params$run_fits
+modal_r <- function(draws) as.numeric(names(which.max(table(draws$r))))
+
+lam <- list(
+  "Non-sparse PLT" = apply(fit_plt$Lambda, c(2, 3), mean),
+  "Sparse PLT"     = fit_splt$estimates[[as.character(modal_r(fit_splt$draws))]]$lambda_est,
+  "UGLT"           = fit_uglt$estimates[[as.character(modal_r(fit_uglt$draws))]]$lambda_est
+)
+lam <- lapply(lam, function(L) { rownames(L) <- dt_bact$feature; L })
+saveRDS(lam, here::here("inst", "extdata", "results_real_data_lambda_estimates.rds"))
+```
+
+
+```{r}
+#| label: lambda-load
+lam <- readRDS(extdata("results_real_data_lambda_estimates.rds"))
+```
+
+Number of irrelevant features (zero rows) in each estimated loading matrix.
+
+```{r}
+#| label: zero-rows
+sapply(lam, function(L) sum(rowSums(L != 0) == 0))
+lapply(lam, function(L) rownames(L)[rowSums(L != 0) == 0])
+```
+
+Pivot rows (first nonzero row in each column). Under both PLT models these are
+fixed at rows 1 to $q$. 
+
+
+```{r}
+#| label: pivots
+sapply(lam[c("Sparse PLT", "UGLT")], function(L) apply(L != 0, 2, function(x) which(x)[1]))
+```
+
+*Acidaminococcus*, the first feature in alphabetical order, provides the first
+pivot under the sparse PLT model, so its row cannot be zero. Under the sparse
+UGLT model it has a zero row:
+
+
+```{r}
+#| label: acidaminococcus
+sapply(lam[c("Sparse PLT", "UGLT")], function(L) sum(L["Acidaminococcus", ] != 0))
+```
+
+```{r}
+#| label: fig-lambda
+#| fig-cap: "Estimated loading matrices. Black outlines mark the pivot entries; all panels share the same colour scale."
+#| fig-subcap:
+#|   - "Non-sparse PLT"
+#|   - "Sparse PLT"
+#|   - "Sparse UGLT"
+#| layout-ncol: 3
+#| fig-width: 3.5
+#| fig-height: 7
+lim <- max(abs(unlist(lam)))
+
+plot_lambda <- function(L) {
+  pivots <- apply(L != 0, 2, function(x) which(x)[1])
+  df <- data.frame(
+    feature = factor(rep(rownames(L), ncol(L)), levels = rev(rownames(L))),
+    factor  = factor(rep(seq_len(ncol(L)), each = nrow(L))),
+    value   = as.vector(L)
+  )
+  piv <- data.frame(
+    feature = factor(rownames(L)[pivots], levels = rev(rownames(L))),
+    factor  = factor(seq_len(ncol(L)))
+  )
+  ggplot(df, aes(factor, feature, fill = value)) +
+    geom_tile() +
+    geom_tile(data = piv, aes(factor, feature), inherit.aes = FALSE,
+              fill = NA, colour = "black", linewidth = 0.5) +
+    scale_y_discrete(breaks = "Acidaminococcus") +
+    scale_fill_gradient2(low = "blue", mid = "white", high = "red",
+                         midpoint = 0, limits = c(-lim, lim), name = "Loading") +
+    labs(x = "Factor", y = NULL) +
+    theme_minimal(base_size = 10) +
+    theme(axis.text.y = element_text(size = 8, face = "italic"),
+          panel.grid = element_blank())
+}
+
+for (m in names(lam)) print(plot_lambda(lam[[m]]))
+```
+## Effect of parameter expansion (Figure 4, Table 7)
+
+To isolate the effect of parameter expansion (PX), the sparse UGLT model is
+fitted twice with the same seed, with and without the PX step. Both runs use
+$q = 10$ fixed, 4,000 iterations and no thinning, and we monitor the statistic
+$T = \operatorname{tr}(\Lambda\Lambda^\top + \Sigma)$.
+
+```{r}
+#| label: px-fit
+#| eval: !expr params$run_fits
+px_args <- list(
+  q = Q_FIT, n_runs = 4000, alpha = rep(1, V), beta = rep(1, V),
+  theta.shape = 1.5, theta.rate = 1.5, hyperparams = list(aH = 2, bH = 2),
+  thin = 1, burn = 2, fixed = TRUE
+)
+
+set.seed(1)
+time_with <- system.time(
+  fit_with <- do.call(fitBSFA, c(list(y = y_full, constraint = "UGLT", use_px = TRUE), px_args))
+)
+set.seed(1)
+time_without <- system.time(
+  fit_without <- do.call(fitBSFA, c(list(y = y_full, constraint = "UGLT", use_px = FALSE), px_args))
+)
+
+# Save only what the figure and table need (the full fits are ~100 MB).
+px <- list(
+  T_with_px    = fit_with$draws$T_stat,
+  T_without_px = fit_without$draws$T_stat,
+  time_with_px    = time_with[["elapsed"]],
+  time_without_px = time_without[["elapsed"]]
+)
+saveRDS(px, here::here("inst", "extdata", "results_px_comparison_real_data.rds"))
+```
+
+
+```{r}
+#| label: px-load
+px <- readRDS(extdata("results_px_comparison_real_data.rds"))
+```
+
+
+```{r}
+#| label: tbl-px
+#| tbl-cap: "MCMC sampling efficiency for the sparse UGLT model with and without PX. ESS is the effective sample size of $T$."
+ess <- c(LaplacesDemon::ESS(px$T_with_px), LaplacesDemon::ESS(px$T_without_px))
+time_sec <- c(px$time_with_px, px$time_without_px)
+
+knitr::kable(
+  data.frame(
+    Method           = c("With PX", "Without PX"),
+    `Time (seconds)` = time_sec,
+    ESS              = ess,
+    `ESS/second`     = ess / time_sec,
+    check.names = FALSE
+  ),
+  digits = 2
+)
+```
+
+```{r}
+#| label: fig-px-acf
+#| fig-cap: "Autocorrelation functions of $T$ for the sparse UGLT model."
+#| fig-subcap:
+#|   - "With PX"
+#|   - "Without PX"
+#| layout-ncol: 2
+#| fig-width: 5
+#| fig-height: 3.5
+make_acf_plot <- function(x) {
+  a <- acf(x, plot = FALSE, lag.max = 36)
+  df <- data.frame(Lag = as.numeric(a$lag), ACF = as.numeric(a$acf))
+  ggplot(df, aes(Lag, ACF)) +
+    geom_segment(aes(xend = Lag, yend = 0), linewidth = 0.5) +
+    geom_hline(yintercept = 0) +
+    theme_bw(base_size = 12) +
+    theme(panel.grid = element_blank())
+}
+
+print(make_acf_plot(px$T_with_px))
+print(make_acf_plot(px$T_without_px))
+```
+
+## Session information
+
+```{r}
+#| label: session
+sessionInfo()
+```
+
